@@ -1015,7 +1015,7 @@ Limits marked *per client* are counted separately for each client, after a burst
 | `AUTH_JWT_ALGORITHM` | enum |  | HMAC algorithm used with `AUTH_JWT_SECRET`: `HS256`, `HS384` or `HS512`. | Default: `HS256`; any other value fails at startup |
 | `AUTH_JWT_SECRET` | string | Both | HS256 secret used to verify the legacy `ANON_KEY` / `SERVICE_KEY`. | Required (single-tenant) |
 | `JWT_CACHING_ENABLED` | boolean |  | Cache decoded JWTs in memory to reduce verification cost. | Default: `false` |
-| `JWT_JWKS` | JWKS | Both | JSON Web Key Set used to verify asymmetric JWTs (e.g. ES256). | Required when using the new API keys and new auth. |
+| `JWT_JWKS` | JWKS | Both | JSON Web Key Set used to verify asymmetric JWTs (e.g. ES256, ML-DSA-65). | Required when using the new API keys and new auth. |
 | `PGRST_JWT_ALGORITHM` | enum |  | Legacy alias for `AUTH_JWT_ALGORITHM`. | Default: `HS256`; same values as `AUTH_JWT_ALGORITHM` |
 | `PGRST_JWT_SECRET` | string |  | JWT secret used by Storage to verify Postgres-issued tokens; legacy alias for `AUTH_JWT_SECRET`. | Required (single-tenant) |
 

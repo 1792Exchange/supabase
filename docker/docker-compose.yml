@@ -157,7 +157,7 @@ services:
       # Legacy symmetric HS256 key
       GOTRUE_JWT_SECRET: ${JWT_SECRET}
 
-      # JSON array of signing JWKs (EC private + legacy symmetric)
+      # JSON array of signing JWKs (EC or AKP/ML-DSA private + legacy symmetric)
       # For Podman, use: GOTRUE_JWT_KEYS: ${JWT_KEYS}
       #GOTRUE_JWT_KEYS: ${JWT_KEYS:-[]}
 
@@ -389,7 +389,7 @@ services:
       # Legacy symmetric HS256 key
       AUTH_JWT_SECRET: ${JWT_SECRET}
 
-      # JWKS for token verification (EC public + legacy symmetric).
+      # JWKS for token verification (EC or AKP/ML-DSA public + legacy symmetric).
       # For Podman, use: JWT_JWKS: ${JWT_JWKS}
       #JWT_JWKS: ${JWT_JWKS:-{"keys":[]}}
 
@@ -492,7 +492,7 @@ services:
     environment:
       # Legacy symmetric HS256 key
       JWT_SECRET: ${JWT_SECRET}
-      # JWKS for token verification (EC public + legacy symmetric).
+      # JWKS for token verification (EC or AKP/ML-DSA public + legacy symmetric).
       # For Podman, use: SUPABASE_JWKS: ${JWT_JWKS}
       #SUPABASE_JWKS: ${JWT_JWKS:-{"keys":[]}}
 

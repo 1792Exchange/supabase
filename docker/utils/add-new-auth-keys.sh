@@ -3,38 +3,88 @@
 # Add asymmetric key pair and opaque API keys to a self-hosted Supabase installation.
 #
 # Reads JWT_SECRET from .env and generates:
-#   - EC P-256 key pair (JWT_KEYS, JWT_JWKS)
+#   - EC P-256 key pair, or ML-DSA-65 key pair with --alg ML-DSA-65 (JWT_KEYS, JWT_JWKS)
 #   - Opaque API keys (SUPABASE_PUBLISHABLE_KEY, SUPABASE_SECRET_KEY)
-#   - Internal: ES256 JWT API keys (ANON_KEY_ASYMMETRIC, SERVICE_ROLE_KEY_ASYMMETRIC)
+#   - Internal: JWT API keys signed with the chosen algorithm (ANON_KEY_ASYMMETRIC, SERVICE_ROLE_KEY_ASYMMETRIC)
 #
 # Usage:
 #   sh add-new-auth-keys.sh              # Interactive: prints keys, prompts to update .env
 #   sh add-new-auth-keys.sh --update-env # Prints keys and writes them to .env
+#   sh add-new-auth-keys.sh --alg ML-DSA-65 # Post-quantum key pair (default: ES256)
+#   sh add-new-auth-keys.sh --update-env --alg ML-DSA-65 # Both; --update-env must come first
 #   sh add-new-auth-keys.sh | tee keys   # Non-interactive: prints keys only
 #
 # Prerequisites:
 #   - .env file with JWT_SECRET set (run generate-keys.sh first)
-#   - node (>= 16) or docker
+#   - node (>= 16, or >= 24.7 for ML-DSA-65) or docker
+#
+# ML-DSA-65 (RFC 9964) is ML-DSA-only: the oct HS256 key is left out of JWT_KEYS
+# and JWT_JWKS, so services verify with the ML-DSA key and nothing else.
 #
 
 set -e
 
-node_ok() {
-    command -v node >/dev/null 2>&1 || return 1
-    major=$(node -v 2>/dev/null | sed 's/^v//' | cut -d. -f1)
-    [ -n "$major" ] && [ "$major" -ge 16 ] 2>/dev/null
+usage() {
+    echo "Usage: sh add-new-auth-keys.sh [--update-env] [--alg ES256|ML-DSA-65]"
+    echo ""
+    echo "  --alg ALG       Signing algorithm: ES256 (default) or ML-DSA-65."
+    echo "                  ML-DSA-65 is ML-DSA-only: no oct HS256 key is added to"
+    echo "                  JWT_KEYS or JWT_JWKS. Needs node >= 24.7 or docker."
+    echo "  --update-env    Write the generated keys to .env without prompting."
+    echo "                  Only read as the first argument."
 }
 
-# Resolve how to run node: local install (>= 16) preferred, docker fallback.
+KEY_ALG=ES256
+# --update-env counts only as the first argument, as it always has.
+update_env_flag=false
+[ "${1:-}" = "--update-env" ] && update_env_flag=true
+while [ $# -gt 0 ]; do
+    case "$1" in
+        --alg)
+            if [ $# -lt 2 ]; then
+                usage
+                exit 1
+            fi
+            KEY_ALG="$2"
+            shift 2
+            ;;
+        *)
+            # Unknown arguments are ignored, as they always were.
+            shift
+            ;;
+    esac
+done
+
+case "$KEY_ALG" in
+    ES256) min_node_major=16; min_node_minor=0 ;;
+    ML-DSA-65) min_node_major=24; min_node_minor=7 ;;
+    *)
+        usage
+        exit 1
+        ;;
+esac
+export KEY_ALG
+
+node_ok() {
+    command -v node >/dev/null 2>&1 || return 1
+    version=$(node -v 2>/dev/null | sed 's/^v//')
+    major=$(echo "$version" | cut -d. -f1)
+    minor=$(echo "$version" | cut -d. -f2)
+    [ -n "$major" ] && [ -n "$minor" ] 2>/dev/null || return 1
+    [ "$major" -gt "$min_node_major" ] 2>/dev/null && return 0
+    [ "$major" -eq "$min_node_major" ] && [ "$minor" -ge "$min_node_minor" ] 2>/dev/null
+}
+
+# Resolve how to run node: local install (>= 16, >= 24.7 for ML-DSA-65) preferred, docker fallback.
 if node_ok; then
     node_runner="node"
 else
     if command -v node >/dev/null 2>&1; then
-        echo "Local node $(node -v) is too old (need >= 16), falling back to docker."
+        echo "Local node $(node -v) is too old (need >= $min_node_major.$min_node_minor), falling back to docker."
     fi
 
     if ! command -v docker >/dev/null 2>&1; then
-        echo "Error: requires either node (>= 16) or docker."
+        echo "Error: requires either node (>= $min_node_major.$min_node_minor) or docker."
         exit 1
     fi
 
@@ -48,7 +98,7 @@ else
         ${DOCKER:-docker} pull node:26-alpine
     fi
 
-    node_runner="${DOCKER:-docker} run --rm node:26-alpine node"
+    node_runner="${DOCKER:-docker} run --rm -e KEY_ALG node:26-alpine node"
 fi
 
 # Read JWT_SECRET from .env
@@ -67,17 +117,21 @@ tmpdir=$(mktemp -d)
 trap 'rm -rf "$tmpdir"' EXIT
 
 # Node.js does the crypto-heavy work:
-#   - EC P-256 keypair generation
-#   - JWKS construction (with symmetric key included)
-#   - ES256 JWT signing
+#   - EC P-256 or ML-DSA-65 keypair generation
+#   - JWKS construction (with symmetric key included for ES256 only)
+#   - ES256 or ML-DSA-65 JWT signing
 #   - Opaque API key generation with checksum
 $node_runner -e '
 const crypto = require("crypto");
 
 const jwtSecret = process.argv[1];
+const keyAlg = process.env.KEY_ALG;
+const isMlDsa = keyAlg === "ML-DSA-65";
 
-// Generate EC P-256 keypair and export as JWK
-const { privateKey } = crypto.generateKeyPairSync("ec", { namedCurve: "P-256" });
+// Generate keypair and export as JWK
+const { privateKey } = isMlDsa
+    ? crypto.generateKeyPairSync("ml-dsa-65")
+    : crypto.generateKeyPairSync("ec", { namedCurve: "P-256" });
 const jwkPrivate = privateKey.export({ format: "jwk" });
 
 const kid = crypto.randomUUID();
@@ -89,38 +143,42 @@ const octKey = {
     alg: "HS256"
 };
 
+// RFC 9964 AKP key: "priv" is the 32-byte seed, "pub" the public key.
+const ecPrivate = { kty: "EC", kid, use: "sig", key_ops: ["sign", "verify"], alg: "ES256", ext: true,
+    crv: jwkPrivate.crv, x: jwkPrivate.x, y: jwkPrivate.y, d: jwkPrivate.d };
+const ecPublic = { kty: "EC", kid, use: "sig", key_ops: ["verify"], alg: "ES256", ext: true,
+    crv: jwkPrivate.crv, x: jwkPrivate.x, y: jwkPrivate.y };
+const akpPrivate = { kty: "AKP", kid, use: "sig", key_ops: ["sign", "verify"], alg: "ML-DSA-65",
+    pub: jwkPrivate.pub, priv: jwkPrivate.priv };
+const akpPublic = { kty: "AKP", kid, use: "sig", key_ops: ["verify"], alg: "ML-DSA-65",
+    pub: jwkPrivate.pub };
+
 // JWKS with private key (for Auth to sign tokens)
-const jwksKeypair = { keys: [
-    { kty: "EC", kid, use: "sig", key_ops: ["sign", "verify"], alg: "ES256", ext: true,
-      crv: jwkPrivate.crv, x: jwkPrivate.x, y: jwkPrivate.y, d: jwkPrivate.d },
-    octKey
-]};
-
 // JWKS with public key only (for PostgREST, Realtime, Storage to verify)
-const jwksPublic = { keys: [
-    { kty: "EC", kid, use: "sig", key_ops: ["verify"], alg: "ES256", ext: true,
-      crv: jwkPrivate.crv, x: jwkPrivate.x, y: jwkPrivate.y },
-    octKey
-]};
+// ML-DSA-65 is ML-DSA-only: no symmetric key.
+const jwksKeypair = { keys: isMlDsa ? [akpPrivate] : [ecPrivate, octKey] };
+const jwksPublic = { keys: isMlDsa ? [akpPublic] : [ecPublic, octKey] };
 
-// Sign ES256 JWT
-function signES256(payload) {
-    const header = { alg: "ES256", typ: "JWT", kid };
+// Sign JWT. ML-DSA is pure (no digest, empty context) over the JWS signing input.
+function signJwt(payload) {
+    const header = { alg: keyAlg, typ: "JWT", kid };
     const b64Header = Buffer.from(JSON.stringify(header)).toString("base64url");
     const b64Payload = Buffer.from(JSON.stringify(payload)).toString("base64url");
     const data = b64Header + "." + b64Payload;
-    const sig = crypto.sign("SHA256", Buffer.from(data), {
-        key: privateKey,
-        dsaEncoding: "ieee-p1363"
-    }).toString("base64url");
+    const sig = (isMlDsa
+        ? crypto.sign(null, Buffer.from(data), privateKey)
+        : crypto.sign("SHA256", Buffer.from(data), {
+            key: privateKey,
+            dsaEncoding: "ieee-p1363"
+        })).toString("base64url");
     return data + "." + sig;
 }
 
 const iat = Math.floor(Date.now() / 1000);
 const exp = iat + 5 * 365 * 24 * 3600; // 5 years
 
-const anonJwt = signES256({ role: "anon", iss: "supabase", iat, exp });
-const serviceJwt = signES256({ role: "service_role", iss: "supabase", iat, exp });
+const anonJwt = signJwt({ role: "anon", iss: "supabase", iat, exp });
+const serviceJwt = signJwt({ role: "service_role", iss: "supabase", iat, exp });
 
 // Generate opaque API keys with checksum
 const PROJECT_REF = "supabase-self-hosted";
@@ -171,7 +229,7 @@ echo "  Storage:  JWT_JWKS: \${JWT_JWKS:-{\"keys\":[]}}"
 echo "  Functions:  SUPABASE_JWKS: \${JWT_JWKS:-{\"keys\":[]}}"
 echo ""
 
-if [ "$1" = "--update-env" ]; then
+if [ "$update_env_flag" = "true" ]; then
     update_env=true
 elif test -t 0; then
     printf "Update .env file? (y/N) "

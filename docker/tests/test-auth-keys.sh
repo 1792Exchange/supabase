@@ -47,6 +47,16 @@ SUPABASE_SECRET_KEY=$(grep '^SUPABASE_SECRET_KEY=' .env | cut -d= -f2-)
 FUNCTIONS_VERIFY_JWT=$(docker exec supabase-edge-functions printenv VERIFY_JWT 2>/dev/null \
     || grep '^FUNCTIONS_VERIFY_JWT=' .env | cut -d= -f2-)
 
+# The signing alg of the key Auth uses, as written by add-new-auth-keys.sh --alg
+expected_alg=$(grep '^JWT_KEYS=' .env | cut -d= -f2- | \
+    jq -r '.[] | select(.key_ops | index("sign")) | .alg' 2>/dev/null | head -n 1)
+expected_alg="${expected_alg:-ES256}"
+if [ "$expected_alg" = "ML-DSA-65" ]; then
+    expected_kty="AKP"
+else
+    expected_kty="EC"
+fi
+
 pass=0
 fail=0
 
@@ -286,11 +296,11 @@ echo "--- JWKS endpoint ---"
 check "JWKS public endpoint (no auth)" "200" \
     "$(http_status "$BASE_URL/auth/v1/.well-known/jwks.json")"
 
-# Verify JWKS content: should have EC key, should NOT have symmetric key
+# Verify JWKS content: should have the asymmetric key, should NOT have symmetric key
 jwks_content=$(curl -s "$BASE_URL/auth/v1/.well-known/jwks.json")
-jwks_has_ec=$(echo "$jwks_content" | jq -r '[.keys[] | .kty] | if any(. == "EC") then "true" else "false" end' 2>/dev/null)
+jwks_has_kty=$(echo "$jwks_content" | jq -r --arg kty "$expected_kty" '[.keys[] | .kty] | if any(. == $kty) then "true" else "false" end' 2>/dev/null)
 jwks_has_oct=$(echo "$jwks_content" | jq -r '[.keys[] | .kty] | if any(. == "oct") then "true" else "false" end' 2>/dev/null)
-check "JWKS contains EC public key" "true" "$jwks_has_ec"
+check "JWKS contains $expected_kty public key" "true" "$jwks_has_kty"
 check "JWKS does NOT contain symmetric key" "false" "$jwks_has_oct"
 
 echo ""
@@ -447,8 +457,8 @@ if [ -n "$access_token" ]; then
 
     if [ -n "$jwt_alg" ]; then
         echo "  INFO: User session JWT signed with: $jwt_alg"
-        if [ "$jwt_alg" = "ES256" ]; then
-            check "JWT uses ES256 (asymmetric)" "ES256" "$jwt_alg"
+        if [ "$jwt_alg" = "$expected_alg" ]; then
+            check "JWT uses $expected_alg (asymmetric)" "$expected_alg" "$jwt_alg"
         else
             check "JWT uses HS256 (legacy)" "HS256" "$jwt_alg"
         fi
@@ -500,6 +510,17 @@ if [ -n "$access_token" ]; then
                 -H "apikey: $SUPABASE_PUBLISHABLE_KEY" \
                 -H "Authorization: Bearer $access_token" \
                 -d '{}')"
+        # The same token with its payload swapped keeps a valid kid, so only the
+        # ML-DSA signature check in the functions runtime can reject it.
+        if [ "$expected_alg" = "ML-DSA-65" ] && [ "$FUNCTIONS_VERIFY_JWT" = "true" ]; then
+            forged_payload=$(printf '{"role":"service_role","exp":9999999999}' | base64 | tr '+/' '-_' | tr -d '=\n')
+            forged_token="$(printf '%s' "$access_token" | cut -d. -f1).$forged_payload.$(printf '%s' "$access_token" | cut -d. -f3)"
+            check "Forged ML-DSA-65 user JWT -> rejected by Functions" "401 runtime" \
+                "$(fn_status "$BASE_URL/functions/v1/hello" -X POST \
+                    -H "apikey: $SUPABASE_PUBLISHABLE_KEY" \
+                    -H "Authorization: Bearer $forged_token" \
+                    -d '{}')"
+        fi
     fi
 else
     check "Sign in test user" "true" "false"
