@@ -221,6 +221,14 @@ echo "JWT_KEYS=${JWT_KEYS}"
 echo ""
 echo "JWT_JWKS=${JWT_JWKS}"
 echo ""
+
+# ML-DSA-65 JWTs are about 4.6 KB, over Realtime's default 4096-byte header value limit.
+REALTIME_MAX_HEADER_LENGTH=
+if [ "$KEY_ALG" = "ML-DSA-65" ]; then
+    REALTIME_MAX_HEADER_LENGTH=16384
+    echo "REALTIME_MAX_HEADER_LENGTH=${REALTIME_MAX_HEADER_LENGTH}"
+    echo ""
+fi
 echo "Ensure the following configuration is uncommented in docker-compose.yml for the asymmetric key pair to work:"
 echo ""
 echo "  Auth:     GOTRUE_JWT_KEYS: \${JWT_KEYS:-[]}"
@@ -249,8 +257,11 @@ fi
 
 echo "Updating .env..."
 
+env_vars="SUPABASE_PUBLISHABLE_KEY SUPABASE_SECRET_KEY ANON_KEY_ASYMMETRIC SERVICE_ROLE_KEY_ASYMMETRIC JWT_KEYS JWT_JWKS"
+[ -n "$REALTIME_MAX_HEADER_LENGTH" ] && env_vars="$env_vars REALTIME_MAX_HEADER_LENGTH"
+
 # Append new variables if they don't exist, or update them if they do
-for var in SUPABASE_PUBLISHABLE_KEY SUPABASE_SECRET_KEY ANON_KEY_ASYMMETRIC SERVICE_ROLE_KEY_ASYMMETRIC JWT_KEYS JWT_JWKS; do
+for var in $env_vars; do
     eval "val=\$$var"
     if grep -q "^${var}=" .env; then
         sed -i.old -e "s|^${var}=.*$|${var}=${val}|" .env

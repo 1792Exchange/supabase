@@ -324,11 +324,13 @@ services:
       DB_NAME: ${POSTGRES_DB}
       DB_AFTER_CONNECT_QUERY: 'SET search_path TO _realtime'
       DB_ENC_KEY: ${REALTIME_DB_ENC_KEY:-supabaserealtime}
+      # Longest accepted header value. ML-DSA-65 JWTs are about 4.6 KB.
+      MAX_HEADER_LENGTH: ${REALTIME_MAX_HEADER_LENGTH:-4096}
 
       # Legacy symmetric HS256 key
       API_JWT_SECRET: ${JWT_SECRET}
 
-      # JWKS for token verification (EC public + legacy symmetric).
+      # JWKS for token verification (EC or AKP/ML-DSA public + legacy symmetric).
       # For Podman, use: API_JWT_JWKS: ${JWT_JWKS}
       #API_JWT_JWKS: ${JWT_JWKS:-{"keys":[]}}
 

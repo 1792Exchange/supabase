@@ -907,7 +907,7 @@ Limits marked *per client* are counted separately for each client, after a burst
 | `LOGFLARE_SOURCE_ID` | string | | Logflare source ID. | Required when `LOGS_ENGINE=logflare`. |
 | `LOGS_ENGINE` | string | | Log backend selector. Set to `logflare` to enable the Logflare HTTP backend. | When unset, standard logger output is used. |
 | `MAX_CONNECTIONS` | integer (count) | | Soft maximum number of WebSocket connections. | Default: `1000`. |
-| `MAX_HEADER_LENGTH` | integer (bytes) | CLI | Maximum HTTP header value length (bytes). | Default: `4096`. |
+| `MAX_HEADER_LENGTH` | integer (bytes) | Both | Maximum HTTP header value length (bytes). Longer headers get HTTP 431. | Default: `4096`. Self-hosted reads it from `REALTIME_MAX_HEADER_LENGTH`. ML-DSA-65 JWTs are about 4.6 KB, so `utils/add-new-auth-keys.sh --alg ML-DSA-65` sets it to `16384`. |
 | `METRICS_CLEANER_SCHEDULE_TIMER_IN_MS` | integer (ms) | | Interval (ms) between metrics cleaner runs. | Default: 30 minutes. |
 | `METRICS_JWT_SECRET` | string | Both | Secret used to sign JWTs for the metrics endpoints. | Required - the app raises an exception if unset. |
 | `METRICS_PUSHER_AUTH` | string | | Password used for Basic auth on metrics pushes. Used together with `METRICS_PUSHER_USER`. | When unset, requests are sent without authorization. |
