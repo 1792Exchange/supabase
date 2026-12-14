@@ -260,14 +260,79 @@ async function isValidJWT(jwt: string): Promise<AuthFailure | null> {
   return null
 }
 
+const ML_DSA_ALGS = ['ML-DSA-44', 'ML-DSA-65', 'ML-DSA-87'] as const
+type MlDsaAlg = (typeof ML_DSA_ALGS)[number]
+
+// Imported on the first ML-DSA token, so installs that never see one never fetch it.
+let mlDsa: Promise<typeof import('jsr:@noble/post-quantum@0.7/ml-dsa.js')> | undefined
+function loadMlDsa() {
+  // A failed fetch is not cached: the token is rejected and the next one retries.
+  mlDsa ??= import('jsr:@noble/post-quantum@0.7/ml-dsa.js').catch((e) => {
+    mlDsa = undefined
+    throw e
+  })
+  return mlDsa
+}
+
 /**
- * Verify JWT token, handling both legacy (HS256) and newer (ES256/RS256) algorithms
- * 
+ * Verifies an RFC 9964 ML-DSA JWT against the AKP keys in SUPABASE_JWKS. jose can't: it imports AKP
+ * keys through WebCrypto, which edge-runtime lacks for ML-DSA. Claims are then checked by hand.
+ */
+async function isValidMlDsaJWT(jwt: string, alg: MlDsaAlg): Promise<AuthFailure | null> {
+  if (!SUPABASE_JWKS) {
+    logInternal('main', 'error', 'JWKS not available for ML-DSA token verification')
+    return { code: RequestErrors.InvalidAsymmetricJWT }
+  }
+
+  try {
+    const header = jose.decodeProtectedHeader(jwt)
+    // kid and alg must both match; a kid naming a non-AKP key or another alg is not a match.
+    const key = SUPABASE_JWKS.keys.find(
+      (k) => k.kty === 'AKP' && k.alg === header.alg && k.kid === header.kid
+    )
+    if (!key || typeof key.pub !== 'string') {
+      logInternal('main', 'error', 'No matching ML-DSA key in JWKS')
+      return { code: RequestErrors.InvalidAsymmetricJWT }
+    }
+
+    const [encodedHeader, encodedPayload, encodedSignature] = jwt.split('.')
+    const signingInput = new TextEncoder().encode(`${encodedHeader}.${encodedPayload}`)
+    const signature = jose.base64url.decode(encodedSignature)
+    const publicKey = jose.base64url.decode(key.pub)
+    const { ml_dsa44, ml_dsa65, ml_dsa87 } = await loadMlDsa()
+    const verifier = { 'ML-DSA-44': ml_dsa44, 'ML-DSA-65': ml_dsa65, 'ML-DSA-87': ml_dsa87 }[alg]
+    if (!verifier.verify(signature, signingInput, publicKey)) {
+      logInternal('main', 'error', 'ML-DSA JWT signature verification failed')
+      return { code: RequestErrors.InvalidAsymmetricJWT }
+    }
+
+    const { exp, nbf } = jose.decodeJwt(jwt)
+    const now = Math.floor(Date.now() / 1000)
+    if (exp !== undefined && exp <= now) {
+      logInternal('main', 'error', 'ML-DSA JWT expired')
+      return { code: RequestErrors.InvalidAsymmetricJWT }
+    }
+    if (nbf !== undefined && nbf > now) {
+      logInternal('main', 'error', 'ML-DSA JWT not yet valid')
+      return { code: RequestErrors.InvalidAsymmetricJWT }
+    }
+  } catch (e) {
+    logInternal('main', 'error', 'Asymmetric JWT verification error', e)
+    return { code: RequestErrors.InvalidAsymmetricJWT }
+  }
+
+  return null
+}
+
+/**
+ * Verify JWT token, handling both legacy (HS256) and newer (ES256/RS256/ML-DSA-*) algorithms
+ *
  * This function automatically detects the algorithm used in the token and applies
  * the appropriate verification method:
  * - HS256: Uses JWT_SECRET (symmetric key)
  * - ES256/RS256: Uses JWKS endpoint (asymmetric public keys)
- * 
+ * - ML-DSA-44/65/87: Uses AKP keys from the JWKS, verified with noble
+ *
  * This fix ensures compatibility with both legacy tokens and newer asymmetric tokens,
  * resolving the "Key for the ES256 algorithm must be of type CryptoKey" error.
  * 
@@ -301,6 +366,10 @@ async function isValidHybridJWT(jwt: string): Promise<AuthFailure | null> {
 
   if (jwtAlgorithm === 'ES256' || jwtAlgorithm === 'RS256') {
     return await isValidJWT(jwt)
+  }
+
+  if ((ML_DSA_ALGS as readonly string[]).includes(jwtAlgorithm)) {
+    return await isValidMlDsaJWT(jwt, jwtAlgorithm as MlDsaAlg)
   }
 
   return {
