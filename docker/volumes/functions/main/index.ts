@@ -308,11 +308,11 @@ async function isValidMlDsaJWT(jwt: string, alg: MlDsaAlg): Promise<AuthFailure 
 
     const { exp, nbf } = jose.decodeJwt(jwt)
     const now = Math.floor(Date.now() / 1000)
-    if (exp !== undefined && exp <= now) {
+    if (exp !== undefined && (typeof exp !== 'number' || exp <= now)) {
       logInternal('main', 'error', 'ML-DSA JWT expired')
       return { code: RequestErrors.InvalidAsymmetricJWT }
     }
-    if (nbf !== undefined && nbf > now) {
+    if (nbf !== undefined && (typeof nbf !== 'number' || nbf > now)) {
       logInternal('main', 'error', 'ML-DSA JWT not yet valid')
       return { code: RequestErrors.InvalidAsymmetricJWT }
     }
